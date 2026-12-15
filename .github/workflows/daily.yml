@@ -1,8 +1,9 @@
+
 name: Daily Soccer
 
 on:
   schedule:
-        - cron: "17 6 * * *"
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 jobs:
@@ -18,4 +19,3 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
