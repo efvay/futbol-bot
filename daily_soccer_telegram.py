@@ -19,8 +19,11 @@ import requests
 
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "PASTE_TOKEN_HERE")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "PASTE_CHAT_ID_HERE")
-API_KEY = os.environ.get("API_FOOTBALL_KEY", "PASTE_API_KEY_HERE")
+API_KEY = os.environ.get("API_FOOTBALL_KEY", "").strip()
 
+if not API_KEY:
+    raise RuntimeError("API_FOOTBALL_KEY is missing!")
+  
 TIMEZONE = "America/New_York"  # Boston uses this zone (there is no America/Boston)
 TZ_LABEL = "Boston time"  # text shown in the message header
 
