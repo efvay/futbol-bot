@@ -1,229 +1,100 @@
+"""Sends you today's soccer fixtures on Telegram (pretty version).
 
-"""Daily soccer fixtures on Telegram using ESPN."""
-
+Setup:
+  pip install requests tzdata
+  Environment variables:
+    TELEGRAM_BOT_TOKEN  - token from @BotFather
+    TELEGRAM_CHAT_ID    - your chat id
+    API_FOOTBALL_KEY    - free key from dashboard.api-football.com
+Run once per day (Task Scheduler / GitHub Actions).
+Uses only 1 API request per run (free plan allows 100/day).
+"""
 import os
-import sys
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
 import requests
 
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
-CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "PASTE_TOKEN_HERE")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "PASTE_CHAT_ID_HERE")
+API_KEY = os.environ.get("API_FOOTBALL_KEY", "PASTE_API_KEY_HERE")
 
-TIMEZONE = "America/New_York"
-TZ = ZoneInfo(TIMEZONE)
-TZ_LABEL = "Boston time"
+TIMEZONE = "America/New_York"  # Boston uses this zone (there is no America/Boston)
+TZ_LABEL = "Boston time"  # text shown in the message header
 
-ESPN_URL = (
-    "https://site.api.espn.com/apis/site/v2/sports/soccer"
-)
-
-# League code: (name, emoji, national teams only)
+# League ID: (name, emoji). Verify IDs with GET /leagues?search=<name>
 LEAGUES = {
-    "eng.1": ("Premier League", "🇬🇧", False),
-    "esp.1": ("La Liga", "🇪🇸", False),
-    "tur.1": ("Süper Lig", "🇹🇷", False),
-    "uefa.champions": ("Champions League", "🏆", False),
-    "uefa.europa": ("Europa League", "🏆", False),
-    "uefa.europa.conf": ("Conference League", "🏆", False),
-    "fifa.world": ("World Cup", "🏆", False),
-    "uefa.euro": ("Euros", "🏆", False),
-    "uefa.nations": ("Nations League", "🌍", False),
-    "fifa.friendly": ("International Friendly", "🇹🇷", True),
-    "uefa.worldq": ("World Cup Qualifying", "🇹🇷", True),
-    "uefa.euroq": ("Euro Qualifying", "🇹🇷", True),
+    39: ("Premier League", "🇬🇧"),
+    140: ("La Liga", "🇪🇸"),
+    203: ("Süper Lig", "🇹🇷"),
+    1: ("World Cup", "🏆"),
+    4: ("Euros", "🏆"),
+    5: ("Nations League", "🌍"),
 }
 
-NATIONAL_TEAMS = {"turkey", "türkiye", "turkiye"}
+# National teams whose matches are always shown, in ANY competition
+# (friendlies, qualifiers...). Add more names like "Germany" if you want.
+NATIONAL_TEAMS = {"Turkey", "Türkiye"}
 
 
-def get_fixtures(day):
-    fixtures = []
-    errors = []
-    seen = set()
-
-    start = datetime.strptime(day, "%Y-%m-%d")
-    end = start + timedelta(days=1)
-
-    date_range = (
-        start.strftime("%Y%m%d")
-        + "-"
-        + end.strftime("%Y%m%d")
+def get_fixtures(day: str) -> list:
+    resp = requests.get(
+        "https://v3.football.api-sports.io/fixtures",
+        headers={"x-apisports-key": API_KEY},
+        params={"date": day, "timezone": TIMEZONE},
+        timeout=20,
     )
-
-    with requests.Session() as session:
-        for league, (name, emoji, national_only) in LEAGUES.items():
-            try:
-                response = session.get(
-                    f"{ESPN_URL}/{league}/scoreboard",
-                    params={"dates": date_range, "limit": 1000},
-                    timeout=20,
-                )
-                response.raise_for_status()
-
-                data = response.json()
-                events = data["events"]
-
-                for event in events:
-                    kickoff = datetime.fromisoformat(
-                        event["date"].replace("Z", "+00:00")
-                    ).astimezone(TZ)
-
-                    if kickoff.strftime("%Y-%m-%d") != day:
-                        continue
-
-                    competition = event["competitions"][0]
-                    competitors = competition["competitors"]
-
-                    teams = {
-                        c["homeAway"]: c["team"]["displayName"]
-                        for c in competitors
-                    }
-
-                    home = teams["home"]
-                    away = teams["away"]
-
-                    if national_only:
-                        if not {
-                            home.casefold(),
-                            away.casefold()
-                        } & NATIONAL_TEAMS:
-                            continue
-
-                    event_id = event["id"]
-
-                    if event_id in seen:
-                        continue
-
-                    seen.add(event_id)
-
-                    fixtures.append({
-                        "league": league,
-                        "home": home,
-                        "away": away,
-                        "kickoff": kickoff.strftime("%H:%M"),
-                    })
-
-                print(f"OK: {name}")
-
-            except (
-                requests.RequestException,
-                ValueError,
-                KeyError,
-                IndexError,
-                TypeError,
-            ) as error:
-                print(f"ERROR: {name}: {type(error).__name__}")
-                errors.append(name)
-
-    return fixtures, errors
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("errors"):
+        raise RuntimeError(f"API error: {data['errors']}")
+    return data["response"]
 
 
-def build_message(fixtures, day, errors):
-    pretty_day = datetime.strptime(
-        day, "%Y-%m-%d"
-    ).strftime("%A, %B %d")
+def build_message(fixtures: list, day: str) -> str:
+    pretty_day = datetime.strptime(day, "%Y-%m-%d").strftime("%A, %B %d")
+    header = f"⚽ <b>Today's Matches</b>\n📅 {pretty_day} · 🕒 {TZ_LABEL}"
+    order = {lid: i for i, lid in enumerate(LEAGUES)}
 
-    header = (
-        "⚽ <b>Today's Matches</b>\n"
-        f"📅 {pretty_day} · 🕒 {TZ_LABEL}"
-    )
+    groups = defaultdict(list)  # (sort order, title, emoji) -> matches
+    for f in fixtures:
+        lid = f["league"]["id"]
+        home, away = f["teams"]["home"]["name"], f["teams"]["away"]["name"]
+        if lid in LEAGUES:
+            name, emoji = LEAGUES[lid]
+            key = (order[lid], name, emoji)
+        elif home in NATIONAL_TEAMS or away in NATIONAL_TEAMS:
+            key = (99, f["league"]["name"], "🇹🇷")
+        else:
+            continue
+        kickoff = datetime.fromisoformat(f["fixture"]["date"]).strftime("%H:%M")
+        line = f"<code>{kickoff}</code>  {escape(home)} 🆚 {escape(away)}"
+        groups[key].append((kickoff, line))
 
-    groups = defaultdict(list)
-
-    for fixture in fixtures:
-        groups[fixture["league"]].append(fixture)
+    if not groups:
+        return header + "\n\n😴 No matches today."
 
     blocks = [header]
-
-    for league, (name, emoji, _) in LEAGUES.items():
-        matches = groups.get(league, [])
-
-        if not matches:
-            continue
-
-        lines = []
-
-        for match in sorted(
-            matches, key=lambda m: m["kickoff"]
-        ):
-            kickoff = match["kickoff"]
-            home = escape(match["home"])
-            away = escape(match["away"])
-
-            lines.append(
-                f"<code>{kickoff}</code>  {home} 🆚 {away}"
-            )
-
-        blocks.append(
-            f"{emoji} <b>{escape(name)}</b>\n"
-            + "\n".join(lines)
-        )
-
-    if not fixtures:
-        if errors:
-            blocks.append("⚠️ No matches retrieved.")
-        else:
-            blocks.append("😴 No matches today.")
-
-    if errors:
-        blocks.append(
-            "⚠️ <b>Unavailable competitions:</b>\n"
-            + "\n".join(escape(name) for name in errors)
-        )
-
+    for (_, name, emoji), matches in sorted(groups.items()):
+        lines = [line for _, line in sorted(matches)]
+        blocks.append(f"{emoji} <b>{escape(name)}</b>\n" + "\n".join(lines))
     return "\n\n".join(blocks)
 
 
-def send_telegram(text):
-    if not BOT_TOKEN or not CHAT_ID:
-        raise RuntimeError(
-            "Missing Telegram environment variables."
-        )
-
-    url = (
-        f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+def send_telegram(text: str) -> None:
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    r = requests.post(
+        url,
+        json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"},
+        timeout=15,
     )
-
-    try:
-        response = requests.post(
-            url,
-            json={
-                "chat_id": CHAT_ID,
-                "text": text,
-                "parse_mode": "HTML",
-            },
-            timeout=15,
-        )
-
-        if not response.ok:
-            raise RuntimeError(
-                f"Telegram HTTP error: {response.status_code}"
-            )
-
-        if not response.json().get("ok"):
-            raise RuntimeError("Telegram rejected the message.")
-
-    except requests.RequestException:
-        raise RuntimeError(
-            "Telegram connection failed."
-        ) from None
+    r.raise_for_status()
 
 
 if __name__ == "__main__":
-    today = datetime.now(TZ).strftime("%Y-%m-%d")
-
-    fixtures, errors = get_fixtures(today)
-    message = build_message(fixtures, today, errors)
-
+    today = datetime.now(ZoneInfo(TIMEZONE)).strftime("%Y-%m-%d")
+    message = build_message(get_fixtures(today), today)
     print(message)
-
-    if "--dry-run" not in sys.argv:
-        send_telegram(message)
-        print("Telegram message sent successfully.")
-
-    if errors:
-        sys.exit(1)
+    send_telegram(message)
