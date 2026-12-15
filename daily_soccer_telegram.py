@@ -39,6 +39,7 @@ LEAGUES = {
 NATIONAL_TEAMS = {"Turkey", "Türkiye"}
 
 
+
 def get_fixtures(day: str) -> list:
     resp = requests.get(
         "https://v3.football.api-sports.io/fixtures",
@@ -46,11 +47,18 @@ def get_fixtures(day: str) -> list:
         params={"date": day, "timezone": TIMEZONE},
         timeout=20,
     )
+
+    if not resp.ok:
+        print("API response:", resp.text[:1000])
+
     resp.raise_for_status()
     data = resp.json()
+
     if data.get("errors"):
         raise RuntimeError(f"API error: {data['errors']}")
+
     return data["response"]
+
 
 
 def build_message(fixtures: list, day: str) -> str:
